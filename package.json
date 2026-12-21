@@ -76,7 +76,7 @@
   "bugs": {
     "url": "https://github.com/harbourlark/duckdb-crypto-market-analytics/issues"
   },
-  "homepage": "https://github.com/harbourlark/duckdb-crypto-market-analytics#readme",
+  "homepage": "https://docs.siebly.com/",
   "dependencies": {
     "@duckdb/node-api": "^2.0.1-r.1",
     "@siebly/htx-api": "^1.1.0",
