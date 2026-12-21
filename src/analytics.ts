@@ -18,12 +18,23 @@ import {
   fetchHyperliquidCandles,
   fetchHyperliquidPerps,
   fetchOrderBook,
-  normalizeBase,
   round,
 } from './exchanges.js';
 import {
+  validateCandleLimit,
+  validateCoins,
+  validateDurationMs,
+  validateExchanges,
+  validateExportTable,
+  validateInteger,
+  validateInterval,
+  validateParquetPath,
+  validateSymbol,
+  validateTimeoutMs,
+  validateTopLimit,
+} from './validation.js';
+import {
   ALL_EXCHANGES,
-  EXPORTABLE_TABLES,
   type CandleAnalyticsReport,
   type CrossExchangeSpreadReport,
   type ExchangeFailure,
@@ -45,10 +56,6 @@ const quietLogger: DefaultLogger = {
   info: () => undefined,
   error: () => undefined,
 };
-
-function isValidTable(table: string): table is ExportableTable {
-  return (EXPORTABLE_TABLES as ReadonlyArray<string>).includes(table);
-}
 
 function escapeSqlLiteral(value: string): string {
   return value.replace(/'/g, "''");
@@ -105,7 +112,9 @@ export class CryptoDuckDBAnalytics {
     exchanges: ReadonlyArray<ExchangeId> = ALL_EXCHANGES,
     timeoutMs = 10_000,
   ): Promise<PriceSnapshotIngestResult> {
-    const cleanSymbol = normalizeBase(symbol);
+    const cleanSymbol = validateSymbol(symbol);
+    exchanges = validateExchanges([...exchanges]);
+    timeoutMs = validateTimeoutMs(timeoutMs);
     const batchId = randomUUID();
     const quotes: ExchangePriceQuote[] = [];
     const errors: ExchangeFailure[] = [];
@@ -182,7 +191,7 @@ export class CryptoDuckDBAnalytics {
   }
 
   async queryCrossExchangeSpreadAnalytics(symbol: string): Promise<CrossExchangeSpreadReport> {
-    const cleanSymbol = normalizeBase(symbol);
+    const cleanSymbol = validateSymbol(symbol);
     const conn = this.handle.connection;
 
     const latestRows = await queryJsonRows(
@@ -293,7 +302,7 @@ export class CryptoDuckDBAnalytics {
   }
 
   async ingestHyperliquidPerps(coins: ReadonlyArray<string> = []): Promise<{ batchId: string; inserted: number }> {
-    const perps = await fetchHyperliquidPerps(coins);
+    const perps = await fetchHyperliquidPerps(coins.length > 0 ? validateCoins([...coins], 'coins', 500) : []);
     const batchId = randomUUID();
     const capturedAtMs = Date.now();
     const conn = this.handle.connection;
@@ -322,7 +331,7 @@ export class CryptoDuckDBAnalytics {
   }
 
   async queryFundingRankings(limit = 10): Promise<FundingAnalyticsSummary> {
-    const safeLimit = Math.max(1, Math.min(100, Math.floor(limit)));
+    const safeLimit = validateTopLimit(limit);
     const conn = this.handle.connection;
 
     const latestRows = await queryJsonRows(
@@ -427,8 +436,9 @@ export class CryptoDuckDBAnalytics {
     interval: CandleInterval = '1h',
     limit = 24,
   ): Promise<{ symbol: string; interval: CandleInterval; upserted: number }> {
-    const cleanCoin = normalizeBase(coin);
-    const candles = await fetchHyperliquidCandles(cleanCoin, interval, limit);
+    const cleanCoin = validateSymbol(coin, 'coin');
+    interval = validateInterval(interval);
+    const candles = await fetchHyperliquidCandles(cleanCoin, interval, validateCandleLimit(limit));
     const conn = this.handle.connection;
 
     for (const c of candles) {
@@ -469,7 +479,8 @@ export class CryptoDuckDBAnalytics {
     interval: CandleInterval = '1h',
     exchange = 'hyperliquid',
   ): Promise<CandleAnalyticsReport> {
-    const cleanCoin = normalizeBase(coin);
+    const cleanCoin = validateSymbol(coin, 'coin');
+    interval = validateInterval(interval);
     const conn = this.handle.connection;
 
     const rows = await queryJsonRows(
@@ -567,10 +578,10 @@ export class CryptoDuckDBAnalytics {
   async streamHyperliquidMids(options: StreamMidsOptions = {}): Promise<StreamMidsResult> {
     const filterCoins =
       options.coins && options.coins.length > 0
-        ? new Set(options.coins.map((c) => c.trim().toUpperCase()))
+        ? new Set(validateCoins([...options.coins]))
         : null;
-    const maxBatches = options.maxBatches ?? 3;
-    const durationMs = options.durationMs ?? 15_000;
+    const maxBatches = validateInteger(options.maxBatches ?? 3, 'maxBatches', 1, 1_000);
+    const durationMs = validateDurationMs(options.durationMs ?? 15_000);
     const conn = this.handle.connection;
 
     const ws = new WebsocketClient({ connectionTimeout: 10_000 }, quietLogger);
@@ -661,9 +672,8 @@ export class CryptoDuckDBAnalytics {
     table: ExportableTable,
     outputPath: string,
   ): Promise<ParquetExportResult> {
-    if (!isValidTable(table)) {
-      throw new Error(`Unsupported table: ${String(table)}`);
-    }
+    table = validateExportTable(table);
+    outputPath = validateParquetPath(outputPath);
     const conn = this.handle.connection;
     const escapedPath = escapeSqlLiteral(outputPath);
 
@@ -683,6 +693,7 @@ export class CryptoDuckDBAnalytics {
   async queryParquetSummary(
     parquetPath: string,
   ): Promise<{ rowCount: number; columns: ReadonlyArray<string> }> {
+    parquetPath = validateParquetPath(parquetPath);
     const conn = this.handle.connection;
     const escapedPath = escapeSqlLiteral(parquetPath);
 

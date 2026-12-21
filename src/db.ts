@@ -1,5 +1,7 @@
 import { DuckDBConnection, DuckDBInstance, type DuckDBValue, type Json } from '@duckdb/node-api';
 
+import { validateDbPath } from './validation.js';
+
 export interface AnalyticsDbHandle {
   readonly instance: DuckDBInstance;
   readonly connection: DuckDBConnection;
@@ -53,7 +55,8 @@ const SCHEMA_STATEMENTS: ReadonlyArray<string> = [
   )`,
 ];
 
-export async function openAnalyticsDb(dbPath = ':memory:'): Promise<AnalyticsDbHandle> {
+export async function openAnalyticsDb(rawDbPath = ':memory:'): Promise<AnalyticsDbHandle> {
+  const dbPath = validateDbPath(rawDbPath);
   const instance = await DuckDBInstance.create(dbPath);
   const connection = await instance.connect();
 

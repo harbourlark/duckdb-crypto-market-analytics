@@ -1,53 +1,82 @@
 {
   "name": "duckdb-crypto-market-analytics",
-  "version": "0.1.0",
-  "description": "Typed DuckDB OLAP SQL analytics engine for live Hyperliquid perpetuals, WebSocket ticks, OHLCV candles, 10-exchange spread snapshots, and Parquet export.",
+  "version": "0.1.1",
+  "description": "Typed DuckDB OLAP SQL analytics for live Hyperliquid perpetuals, WebSocket ticks, OHLCV candles, 10-exchange spread snapshots and Parquet export, built on the Siebly TypeScript SDKs.",
+  "author": "Siebly Community",
   "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "bin": {
+    "duckdb-crypto-market-analytics": "./dist/cli.js"
+  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
-    }
+    },
+    "./cli": {
+      "types": "./dist/cli.d.ts",
+      "import": "./dist/cli.js"
+    },
+    "./package.json": "./package.json"
   },
   "scripts": {
     "build": "tsc",
     "typecheck": "tsc --noEmit",
     "start": "node dist/cli.js",
-    "smoke": "npm run build && node dist/smoke.js"
+    "smoke": "npm run build && node dist/smoke.js",
+    "prepublishOnly": "npm run typecheck && npm run build"
   },
   "keywords": [
     "duckdb",
     "olap",
     "parquet",
     "sql",
+    "analytics",
     "typescript",
+    "javascript",
+    "nodejs",
     "hyperliquid",
+    "hyperliquid-api",
+    "hyperliquid-sdk",
+    "binance",
+    "bybit",
+    "okx",
+    "bitget",
+    "kucoin",
+    "gateio",
+    "coinbase",
+    "kraken",
+    "htx",
     "crypto",
+    "crypto-exchange-api",
     "market-data",
     "ohlcv",
     "vwap",
     "funding-rate",
     "websocket",
-    "binance",
-    "bybit",
-    "okx",
-    "coinbase",
-    "kraken"
+    "siebly"
   ],
   "engines": {
     "node": ">=20.0.0"
   },
   "files": [
-    "dist"
+    "dist",
+    "!dist/smoke.*",
+    "README.md",
+    "LICENSE",
+    "SECURITY.md",
+    "CHANGELOG.md"
   ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/harbourlark/duckdb-crypto-market-analytics.git"
   },
-  "homepage": "https://docs.siebly.com/",
+  "bugs": {
+    "url": "https://github.com/harbourlark/duckdb-crypto-market-analytics/issues"
+  },
+  "homepage": "https://github.com/harbourlark/duckdb-crypto-market-analytics#readme",
   "dependencies": {
     "@duckdb/node-api": "^2.0.1-r.1",
     "@siebly/htx-api": "^1.1.0",

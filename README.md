@@ -1,64 +1,118 @@
 # duckdb-crypto-market-analytics
 
-Typed DuckDB OLAP SQL analytics engine for live crypto market data in Node.js and TypeScript. Pulls live Hyperliquid perpetuals, WebSocket mid-price ticks, OHLCV candles, and concurrent 10-exchange top-of-book snapshots straight into DuckDB (`:memory:` or file-backed) for SQL window-function analytics and native Parquet export, with zero API keys required for public market data.
+[![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178c6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![Node.js](https://img.shields.io/badge/node-%3E%3D20-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
+[![DuckDB](https://img.shields.io/badge/DuckDB-v2%20node--api-fff000?logo=duckdb&logoColor=black)](https://duckdb.org/docs/api/node_neo/overview)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
 
-Built on `@duckdb/node-api` (DuckDB v2) and all 10 active [Siebly](https://siebly.io) TypeScript exchange SDKs (docs at [docs.siebly.com](https://docs.siebly.com/) and [siebly.com](https://siebly.com)).
+Typed DuckDB OLAP SQL analytics for live crypto market data in Node.js and TypeScript. It pulls Hyperliquid perpetuals, WebSocket mid-price ticks, OHLCV candles and concurrent 10-exchange top-of-book snapshots straight into DuckDB (`:memory:` or a file-backed `.duckdb`) for SQL window-function analytics and native Parquet export. Public market data needs no API keys.
+
+Built on `@duckdb/node-api` (DuckDB v2) and all 10 active [Siebly](https://siebly.io) TypeScript exchange SDKs. SDK docs live at [docs.siebly.com](https://docs.siebly.com/), with a dedicated [Hyperliquid SDK guide](https://docs.siebly.com/hyperliquid/) and more on [siebly.com](https://siebly.com).
 
 ## Features
 
-- **In-memory or persistent DuckDB**: Zero external database server required; run in `:memory:` or pass `--db ./market-data.duckdb`.
-- **Cross-exchange spread SQL**: Fans out concurrently across all 10 exchanges and computes venue spread bps, bps above lowest venue, and bps from median in DuckDB SQL.
-- **Hyperliquid perpetuals funding analytics**: Stores all Hyperliquid perp markets and calculates OI-weighted funding APR, mark-to-oracle basis bps, and top markets by open interest or absolute funding rate ([Hyperliquid SDK docs](https://docs.siebly.com/hyperliquid/)).
-- **OHLCV candle window analytics**: Idempotent `ON CONFLICT DO UPDATE` candle upserts plus SQL VWAP, period return %, high/low range %, and log-return realised volatility (`STDDEV_SAMP(LN(close / LAG(close)))`).
-- **Live Hyperliquid WebSocket ingestion**: Streams `allMids` ticks from `@siebly/hyperliquid-api` `WebsocketClient` directly into DuckDB `ws_mid_ticks`.
-- **Native Parquet export and read-back**: Exports any table with DuckDB `COPY ... TO '*.parquet' (FORMAT PARQUET)` and queries Parquet files directly via `read_parquet()`.
+- **In-memory or persistent DuckDB**: no database server; run in `:memory:` or pass `--db ./market.duckdb`.
+- **Cross-exchange spread SQL**: fans out across all 10 exchanges and computes venue spread bps, bps above the lowest venue and bps from the median.
+- **Hyperliquid perpetuals funding analytics**: OI-weighted funding APR, mark-to-oracle basis bps and top markets by open interest or absolute funding.
+- **OHLCV candle analytics**: idempotent `ON CONFLICT DO UPDATE` upserts plus SQL VWAP, period return, high/low range and log-return realised volatility.
+- **Live Hyperliquid WebSocket ingestion**: streams `allMids` ticks into `ws_mid_ticks` and closes the socket cleanly.
+- **Native Parquet export and read-back**: `COPY ... TO (FORMAT PARQUET)` and `read_parquet()` queries.
+- **Shared public client cache**: one lazily created Siebly REST client per exchange, reused across calls.
+- **Strict validation**: every public input is checked and rejected with a typed `ValidationError`.
 
-## Supported Exchanges (All 10 Active Siebly SDKs)
+## Architecture
 
-| Exchange | Package | GitHub Repository |
-| --- | --- | --- |
-| Hyperliquid | `@siebly/hyperliquid-api` | [sieblyio/hyperliquid-api](https://github.com/sieblyio/hyperliquid-api) |
-| Binance | `binance` | [sieblyio/binance](https://github.com/sieblyio/binance) |
-| Bybit | `bybit-api` | [sieblyio/bybit-api](https://github.com/sieblyio/bybit-api) |
-| OKX | `okx-api` | [sieblyio/okx-api](https://github.com/sieblyio/okx-api) |
-| Bitget | `bitget-api` | [sieblyio/bitget-api](https://github.com/sieblyio/bitget-api) |
-| KuCoin | `kucoin-api` | [sieblyio/kucoin-api](https://github.com/sieblyio/kucoin-api) |
-| Gate.io | `gateio-api` | [sieblyio/gateio-api](https://github.com/sieblyio/gateio-api) |
-| Coinbase | `coinbase-api` | [sieblyio/coinbase-api](https://github.com/sieblyio/coinbase-api) |
-| Kraken | `@siebly/kraken-api` | [sieblyio/kraken-api](https://github.com/sieblyio/kraken-api) |
-| HTX | `@siebly/htx-api` | [sieblyio/htx-api](https://github.com/sieblyio/htx-api) |
+```text
+  Siebly SDKs (public REST, no keys)          Hyperliquid WebSocket
+  +-------------------------------------+     +--------------------+
+  | hyperliquid binance bybit okx       |     | @siebly/           |
+  | bitget kucoin gateio coinbase       |     | hyperliquid-api    |
+  | kraken htx                          |     | WebsocketClient    |
+  +------------------+------------------+     +---------+----------+
+                     |                                  |
+          src/clients.ts (lazy client cache)            |
+                     |                                  |
+          src/validation.ts (ValidationError)           |
+                     |                                  |
+          src/exchanges.ts (normalise books,            |
+           perps, candles)                              |
+                     |                                  |
+                     v                                  v
+  +----------------------------------------------------------------+
+  |  src/analytics.ts  CryptoDuckDBAnalytics                       |
+  |  ingest -> DuckDB tables -> window-function SQL -> reports     |
+  +-------------------------------+--------------------------------+
+                                  |
+              +-------------------+-------------------+
+              v                                       v
+     DuckDB (:memory: or .duckdb)          Parquet (COPY / read_parquet)
+```
 
-## Quick Start
+## Supported exchanges (all 10 active Siebly SDKs)
+
+| Exchange | Package | Source | Docs |
+| --- | --- | --- | --- |
+| Hyperliquid | `@siebly/hyperliquid-api` | [sieblyio/hyperliquid-api](https://github.com/sieblyio/hyperliquid-api) | [docs.siebly.com/hyperliquid](https://docs.siebly.com/hyperliquid/) |
+| Binance | `binance` | [sieblyio/binance](https://github.com/sieblyio/binance) | [siebly.io](https://siebly.io) |
+| Bybit | `bybit-api` | [sieblyio/bybit-api](https://github.com/sieblyio/bybit-api) | [siebly.com](https://siebly.com) |
+| OKX | `okx-api` | [sieblyio/okx-api](https://github.com/sieblyio/okx-api) | [docs.siebly.com](https://docs.siebly.com/) |
+| Bitget | `bitget-api` | [sieblyio/bitget-api](https://github.com/sieblyio/bitget-api) | [siebly.io](https://siebly.io) |
+| KuCoin | `kucoin-api` | [sieblyio/kucoin-api](https://github.com/sieblyio/kucoin-api) | [siebly.com](https://siebly.com) |
+| Gate.io | `gateio-api` | [sieblyio/gateio-api](https://github.com/sieblyio/gateio-api) | [docs.siebly.com](https://docs.siebly.com/) |
+| Coinbase | `coinbase-api` | [sieblyio/coinbase-api](https://github.com/sieblyio/coinbase-api) | [siebly.io](https://siebly.io) |
+| Kraken | `@siebly/kraken-api` | [sieblyio/kraken-api](https://github.com/sieblyio/kraken-api) | [siebly.com](https://siebly.com) |
+| HTX | `@siebly/htx-api` | [sieblyio/htx-api](https://github.com/sieblyio/htx-api) | [docs.siebly.com](https://docs.siebly.com/) |
+
+Each SDK handles its own base URLs, transport and response types, so this project contains no hardcoded exchange endpoints.
+
+## Quick start
 
 ```bash
+git clone https://github.com/harbourlark/duckdb-crypto-market-analytics.git
+cd duckdb-crypto-market-analytics
 npm install
-npm run build
-npm run smoke
+npm run typecheck && npm run build && npm run smoke
 ```
 
-## CLI Usage
+The smoke run hits live mainnet public endpoints with zero API keys and checks the client cache, 10-exchange ingestion, spread, funding and candle SQL, WebSocket teardown, Parquet round-trip, validation and the CLI.
+
+## CLI
 
 ```bash
-# List all 10 configured exchanges and SDK packages
-npm start -- exchanges
-
-# Compare live BTC prices across all 10 exchanges with DuckDB spread SQL
-npm start -- spreads BTC
-
-# Rank Hyperliquid perpetuals by open interest, basis bps and funding APR
-npm start -- perps 10
-
-# Ingest 24x 1h BTC candles from Hyperliquid and compute VWAP + volatility
-npm start -- candles BTC 1h 24
-
-# Stream live Hyperliquid WebSocket mid prices into a persistent DuckDB file
-npm start -- --db ./market.duckdb stream BTC,ETH,SOL,HYPE 3
-
-# Export stored candles to Parquet
-npm start -- --db ./market.duckdb export ohlcv_candles ./btc-1h.parquet
+npx duckdb-crypto-market-analytics exchanges
+npx duckdb-crypto-market-analytics spreads BTC
+npx duckdb-crypto-market-analytics --exchanges=hyperliquid,binance,okx --timeout 5000 spreads ETH
+npx duckdb-crypto-market-analytics perps 10
+npx duckdb-crypto-market-analytics candles BTC 1h 24
+npx duckdb-crypto-market-analytics --db ./market.duckdb stream BTC,ETH,SOL,HYPE 3 20
+npx duckdb-crypto-market-analytics --db ./market.duckdb export ohlcv_candles ./btc-1h.parquet
+npx duckdb-crypto-market-analytics --db ./market.duckdb --json counts
 ```
 
-## Programmatic Usage
+| Flag | Description | Default |
+| --- | --- | --- |
+| `--db <PATH>` | DuckDB file path or `:memory:` | `$DUCKDB_PATH` or `:memory:` |
+| `--exchanges <LIST>` | Comma-separated exchanges for `spreads` (deduplicated in order) | all 10 |
+| `--timeout <MS>` | Per-exchange request timeout, 100 to 120000 ms | `10000` |
+| `--json` | Compact single-line JSON output | off |
+| `-v`, `--version` | Print the version and exit 0 | |
+| `-h`, `--help` | Print help and exit 0 | |
+
+Every flag also accepts `--flag=value`. Unknown flags, unknown commands and invalid values print a short error (no stack trace) and exit with code `2`.
+
+| Command | Arguments | What it does |
+| --- | --- | --- |
+| `exchanges` | | Lists the 10 exchanges and SDK packages |
+| `spreads` | `[SYMBOL]` | Snapshot ingest plus cross-exchange spread SQL |
+| `perps` | `[LIMIT]` | Hyperliquid funding APR, basis and OI rankings |
+| `candles` | `[COIN] [INTERVAL] [LIMIT]` | Hyperliquid OHLCV upsert plus VWAP and volatility |
+| `stream` | `[COINS] [BATCHES] [SECS]` | Live WebSocket `allMids` ingestion |
+| `export` | `<TABLE> <FILE.parquet>` | Parquet export of an allowlisted table |
+| `counts` | | Row counts for all 4 tables |
+
+## Programmatic usage
+
+### In-memory analytics
 
 ```ts
 import { CryptoDuckDBAnalytics, openAnalyticsDb } from 'duckdb-crypto-market-analytics';
@@ -71,30 +125,90 @@ try {
   const spreads = await analytics.queryCrossExchangeSpreadAnalytics('BTC');
   console.log(spreads.crossExchangeSpreadBps, spreads.rows);
 
-  await analytics.ingestHyperliquidCandles('BTC', '1h', 24);
-  const candleStats = await analytics.queryCandleAnalytics('BTC', '1h');
-  console.log(candleStats.vwap, candleStats.logReturnStdDev);
-
-  await analytics.exportTableToParquet('ohlcv_candles', './btc-1h.parquet');
+  await analytics.ingestHyperliquidPerps();
+  const funding = await analytics.queryFundingRankings(5);
+  console.log(funding.oiWeightedFundingAprPercent, funding.topByOpenInterest);
 } finally {
   db.close();
 }
 ```
 
-## Security Notes for Authenticated Extensions
+### File-backed DuckDB, candles and Parquet
 
-All public market-data commands in this repository run without API keys. If you extend the SDK clients with private endpoints (account balances, fills, or order placement):
+```ts
+import { CryptoDuckDBAnalytics, openAnalyticsDb } from 'duckdb-crypto-market-analytics';
 
-- Keep exchange API keys and secrets on the server side only (never expose them in client bundles or commit them to git).
-- Configure strict IP whitelists on every exchange API key.
-- Grant only the minimum permissions required for your workload (read-only for analytics, and never enable withdrawal permissions).
-- On Hyperliquid, use a dedicated API/agent wallet for automated workflows rather than your main wallet private key.
+const db = await openAnalyticsDb('./market.duckdb');
+const analytics = new CryptoDuckDBAnalytics(db);
 
-## Documentation & Links
+try {
+  await analytics.ingestHyperliquidCandles('BTC', '1h', 48);
+  const stats = await analytics.queryCandleAnalytics('BTC', '1h');
+  console.log(stats.vwap, stats.logReturnStdDev);
 
-- SDK Documentation: [https://docs.siebly.com/](https://docs.siebly.com/)
-- Hyperliquid SDK Guide: [https://docs.siebly.com/hyperliquid/](https://docs.siebly.com/hyperliquid/)
-- Siebly Website: [https://siebly.io](https://siebly.io) / [https://siebly.com](https://siebly.com)
+  const exported = await analytics.exportTableToParquet('ohlcv_candles', './btc-1h.parquet');
+  const summary = await analytics.queryParquetSummary(exported.outputPath);
+  console.log(exported.rowCount, summary.columns);
+} finally {
+  db.close();
+}
+```
+
+### Shared Siebly SDK client cache
+
+```ts
+import { getHyperliquidClient, getPublicClient, publicClientCacheSize, clearClientCache } from 'duckdb-crypto-market-analytics';
+
+const binance = getPublicClient('binance'); // MainClient from the binance SDK, created once
+const hyperliquid = getHyperliquidClient(); // RestClient from @siebly/hyperliquid-api
+console.log(getPublicClient('binance') === binance, publicClientCacheSize()); // true 2
+clearClientCache();
+```
+
+### Validation
+
+```ts
+import { ValidationError, validateExchanges } from 'duckdb-crypto-market-analytics';
+
+validateExchanges('okx,BINANCE,okx'); // ['okx', 'binance']
+
+try {
+  await analytics.ingestPriceSnapshot('BTC', ['ftx' as never]);
+} catch (err) {
+  if (err instanceof ValidationError) console.error(err.message);
+}
+```
+
+Validators cover symbols, coin lists (uppercased, deduplicated, at most 50), exchange IDs, candle intervals and limits, timeouts, stream durations, top-N limits, database paths, export tables (allowlisted) and Parquet paths.
+
+## DuckDB schema
+
+| Table | Key columns | Written by |
+| --- | --- | --- |
+| `price_snapshots` | `batch_id, exchange, market, symbol, best_bid, best_ask, mid_price, spread_bps, latency_ms, captured_at_ms` | `ingestPriceSnapshot` |
+| `perp_funding_snapshots` | `batch_id, coin, mark_price, oracle_price, funding_rate_hourly, funding_apr_percent, open_interest_usd, day_volume_usd` | `ingestHyperliquidPerps` |
+| `ohlcv_candles` | PK `(exchange, symbol, interval, open_time_ms)`, `open, high, low, close, volume, trades` | `ingestHyperliquidCandles` |
+| `ws_mid_ticks` | `exchange, coin, mid_price, received_at_ms` | `streamHyperliquidMids` |
+
+## Security and API keys
+
+Everything here uses public market data and needs no API keys. If you extend the Siebly SDK clients with private or signed endpoints (balances, fills, order placement):
+
+- Keep keys and secrets server-side, out of git, logs and client bundles.
+- Use strict IP whitelists on every exchange API key.
+- Grant only the minimum permissions needed for the capabilities you use, and never enable withdrawals for analytics.
+- On Hyperliquid, sign with a dedicated API wallet that has no withdrawal rights, never your main wallet private key.
+
+See [SECURITY.md](./SECURITY.md) for reporting vulnerabilities.
+
+## Links
+
+- Siebly: [siebly.io](https://siebly.io) and [siebly.com](https://siebly.com)
+- SDK docs: [docs.siebly.com](https://docs.siebly.com/)
+- Hyperliquid SDK guide: [docs.siebly.com/hyperliquid](https://docs.siebly.com/hyperliquid/)
+- Siebly SDKs on GitHub: [github.com/sieblyio](https://github.com/sieblyio)
+- This repo: [harbourlark/duckdb-crypto-market-analytics](https://github.com/harbourlark/duckdb-crypto-market-analytics)
+- [CHANGELOG.md](./CHANGELOG.md) and [CONTRIBUTING.md](./CONTRIBUTING.md)
 
 ## License
 
