@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.0 (2026-12-21)
+
+- Added DuckDB OLAP SQL queries: `queryRollingCandleMetrics` (window-function rolling SMA, rolling typical-price VWAP and log returns), `queryArbitragePairs` (self-join over latest cross-exchange snapshots) and `queryWsTickStats` (`ARG_MIN`/`ARG_MAX` WebSocket mid-price tick summary).
+- Added native CSV export (`exportTableToCsv`, `validateCsvPath`) alongside Parquet export.
+- Added deterministic direct-ingestion methods (`insertPriceQuotes`, `insertPerpFundingSnapshots`, `insertCandles`, `insertWsMidTicks`) for backfills, historical replay and offline testing.
+- Added `rolling`, `arb` and `export-csv` CLI subcommands with `validateRollingWindow` and exit code `2` on invalid arguments.
+- Added an 11-test zero-network `node:test` suite (`test/validation.test.mjs`, `test/analytics.test.mjs`, `test/cli.test.mjs`) wired into `npm test`, `prepublishOnly` and GitHub Actions CI (Node 20 and 22).
+
 ## 0.1.1 (2026-12-21)
 
 - Added a lazy per-exchange public Siebly SDK REST client cache (`src/clients.ts`: `getPublicClient`, `getHyperliquidClient`, `clearClientCache`, `publicClientCacheSize`) so all 10 exchanges reuse one public REST client.

@@ -1,5 +1,6 @@
 # duckdb-crypto-market-analytics
 
+[![CI](https://github.com/harbourlark/duckdb-crypto-market-analytics/actions/workflows/ci.yml/badge.svg)](https://github.com/harbourlark/duckdb-crypto-market-analytics/actions/workflows/ci.yml)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178c6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D20-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![DuckDB](https://img.shields.io/badge/DuckDB-v2%20node--api-fff000?logo=duckdb&logoColor=black)](https://duckdb.org/docs/api/node_neo/overview)
@@ -16,7 +17,9 @@ Built on `@duckdb/node-api` (DuckDB v2) and all 10 active [Siebly](https://siebl
 - **Hyperliquid perpetuals funding analytics**: OI-weighted funding APR, mark-to-oracle basis bps and top markets by open interest or absolute funding.
 - **OHLCV candle analytics**: idempotent `ON CONFLICT DO UPDATE` upserts plus SQL VWAP, period return, high/low range and log-return realised volatility.
 - **Live Hyperliquid WebSocket ingestion**: streams `allMids` ticks into `ws_mid_ticks` and closes the socket cleanly.
-- **Native Parquet export and read-back**: `COPY ... TO (FORMAT PARQUET)` and `read_parquet()` queries.
+- **Rolling window & arbitrage SQL**: rolling SMA, rolling VWAP and log returns (`queryRollingCandleMetrics`), cross-exchange buy/sell arbitrage pairs (`queryArbitragePairs`) and WebSocket tick stats (`queryWsTickStats`).
+- **Deterministic direct ingestion**: `insertPriceQuotes`, `insertPerpFundingSnapshots`, `insertCandles` and `insertWsMidTicks` for historical backfills, replay and zero-network testing.
+- **Native Parquet & CSV export**: `COPY ... TO (FORMAT PARQUET)`, `read_parquet()` queries and `COPY ... TO (FORMAT CSV, HEADER true)`.
 - **Shared public client cache**: one lazily created Siebly REST client per exchange, reused across calls.
 - **Strict validation**: every public input is checked and rejected with a typed `ValidationError`.
 
@@ -71,7 +74,7 @@ Each SDK handles its own base URLs, transport and response types, so this projec
 git clone https://github.com/harbourlark/duckdb-crypto-market-analytics.git
 cd duckdb-crypto-market-analytics
 npm install
-npm run typecheck && npm run build && npm run smoke
+npm run typecheck && npm test && npm run smoke
 ```
 
 The smoke run hits live mainnet public endpoints with zero API keys and checks the client cache, 10-exchange ingestion, spread, funding and candle SQL, WebSocket teardown, Parquet round-trip, validation and the CLI.
@@ -81,11 +84,14 @@ The smoke run hits live mainnet public endpoints with zero API keys and checks t
 ```bash
 npx duckdb-crypto-market-analytics exchanges
 npx duckdb-crypto-market-analytics spreads BTC
+npx duckdb-crypto-market-analytics arb BTC 0
 npx duckdb-crypto-market-analytics --exchanges=hyperliquid,binance,okx --timeout 5000 spreads ETH
 npx duckdb-crypto-market-analytics perps 10
 npx duckdb-crypto-market-analytics candles BTC 1h 24
+npx duckdb-crypto-market-analytics rolling BTC 1h 24 5
 npx duckdb-crypto-market-analytics --db ./market.duckdb stream BTC,ETH,SOL,HYPE 3 20
 npx duckdb-crypto-market-analytics --db ./market.duckdb export ohlcv_candles ./btc-1h.parquet
+npx duckdb-crypto-market-analytics --db ./market.duckdb export-csv ohlcv_candles ./btc-1h.csv
 npx duckdb-crypto-market-analytics --db ./market.duckdb --json counts
 ```
 
@@ -104,10 +110,13 @@ Every flag also accepts `--flag=value`. Unknown flags, unknown commands and inva
 | --- | --- | --- |
 | `exchanges` | | Lists the 10 exchanges and SDK packages |
 | `spreads` | `[SYMBOL]` | Snapshot ingest plus cross-exchange spread SQL |
+| `arb` | `[SYMBOL] [MIN_SPREAD_BPS]` | Snapshot ingest plus cross-exchange buy/sell venue pair SQL |
 | `perps` | `[LIMIT]` | Hyperliquid funding APR, basis and OI rankings |
 | `candles` | `[COIN] [INTERVAL] [LIMIT]` | Hyperliquid OHLCV upsert plus VWAP and volatility |
+| `rolling` | `[COIN] [INTERVAL] [LIMIT] [WINDOW]` | Hyperliquid OHLCV upsert plus rolling SMA, VWAP and log-return SQL |
 | `stream` | `[COINS] [BATCHES] [SECS]` | Live WebSocket `allMids` ingestion |
 | `export` | `<TABLE> <FILE.parquet>` | Parquet export of an allowlisted table |
+| `export-csv` | `<TABLE> <FILE.csv>` | CSV export with headers of an allowlisted table |
 | `counts` | | Row counts for all 4 tables |
 
 ## Programmatic usage

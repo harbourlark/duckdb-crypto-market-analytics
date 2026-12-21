@@ -1,6 +1,6 @@
 {
   "name": "duckdb-crypto-market-analytics",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Typed DuckDB OLAP SQL analytics for live Hyperliquid perpetuals, WebSocket ticks, OHLCV candles, 10-exchange spread snapshots and Parquet export, built on the Siebly TypeScript SDKs.",
   "author": "Siebly Community",
   "license": "MIT",
@@ -24,9 +24,10 @@
   "scripts": {
     "build": "tsc",
     "typecheck": "tsc --noEmit",
+    "test": "npm run build && node --test test/*.test.mjs",
     "start": "node dist/cli.js",
     "smoke": "npm run build && node dist/smoke.js",
-    "prepublishOnly": "npm run typecheck && npm run build"
+    "prepublishOnly": "npm run typecheck && npm test"
   },
   "keywords": [
     "duckdb",

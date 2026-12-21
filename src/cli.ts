@@ -10,6 +10,7 @@ import {
   ValidationError,
   validateCandleLimit,
   validateCoins,
+  validateCsvPath,
   validateDbPath,
   validateDurationSec,
   validateExchanges,
@@ -17,6 +18,7 @@ import {
   validateInteger,
   validateInterval,
   validateParquetPath,
+  validateRollingWindow,
   validateSymbol,
   validateTimeoutMs,
   validateTopLimit,
@@ -40,7 +42,7 @@ export interface CliOptions {
   readonly positional: ReadonlyArray<string>;
 }
 
-const COMMANDS = ['exchanges', 'spreads', 'perps', 'candles', 'stream', 'export', 'counts', 'help'] as const;
+const COMMANDS = ['exchanges', 'spreads', 'arb', 'perps', 'candles', 'rolling', 'stream', 'export', 'export-csv', 'counts', 'help'] as const;
 const VALUE_FLAGS = new Set(['--db', '--exchanges', '--timeout']);
 
 export function readVersion(): string {
@@ -122,10 +124,13 @@ Usage:
 Commands:
   exchanges                          List all 10 supported exchanges and SDKs
   spreads [SYMBOL]                   Ingest a 10-exchange snapshot and run DuckDB spread SQL (default: BTC)
+  arb [SYMBOL] [MIN_SPREAD_BPS]      Ingest a 10-exchange snapshot and rank buy/sell venue pairs (default: BTC 0)
   perps [LIMIT]                      Ingest Hyperliquid perps and rank funding APR and basis (default: 10)
   candles [COIN] [INTERVAL] [LIMIT]  Ingest Hyperliquid OHLCV and compute VWAP and volatility (default: BTC 1h 24)
+  rolling [COIN] [INT] [LIM] [WIN]   Ingest Hyperliquid OHLCV and run rolling SMA/VWAP SQL (default: BTC 1h 24 5)
   stream [COINS] [BATCHES] [SECS]    Stream live Hyperliquid allMids ticks into DuckDB (default: BTC,ETH,SOL 2 15)
   export <TABLE> <FILE.parquet>      Export a DuckDB table to Parquet (use --db with a file that has data)
+  export-csv <TABLE> <FILE.csv>      Export a DuckDB table to CSV with headers
   counts                             Show row counts for all 4 DuckDB tables
 
 Flags:
@@ -198,6 +203,21 @@ export async function runCli(argv: ReadonlyArray<string>): Promise<number> {
       };
       break;
     }
+    case 'arb': {
+      assertArgCount(command, args, 2);
+      const symbol = validateSymbol(args[0] ?? 'BTC');
+      const rawMin = args[1] ?? '0';
+      const minSpreadBps = Number(rawMin);
+      if (rawMin.trim() === '' || !Number.isFinite(minSpreadBps)) {
+        throw new ValidationError(`Invalid minSpreadBps: ${rawMin} (expected a finite number)`);
+      }
+      run = async (analytics) => {
+        const ingest = await analytics.ingestPriceSnapshot(symbol, opts.exchanges, opts.timeoutMs);
+        const report = await analytics.queryArbitragePairs(symbol, minSpreadBps);
+        return { ...report, errors: ingest.errors };
+      };
+      break;
+    }
     case 'perps': {
       assertArgCount(command, args, 1);
       const limit = validateTopLimit(args[0] ?? '10');
@@ -219,6 +239,18 @@ export async function runCli(argv: ReadonlyArray<string>): Promise<number> {
       };
       break;
     }
+    case 'rolling': {
+      assertArgCount(command, args, 4);
+      const coin = validateSymbol(args[0] ?? 'BTC', 'coin');
+      const interval: CandleInterval = validateInterval(args[1] ?? '1h');
+      const limit = validateCandleLimit(args[2] ?? '24');
+      const windowSize = validateRollingWindow(args[3] ?? '5');
+      run = async (analytics) => {
+        await analytics.ingestHyperliquidCandles(coin, interval, limit);
+        return analytics.queryRollingCandleMetrics(coin, interval, windowSize);
+      };
+      break;
+    }
     case 'stream': {
       assertArgCount(command, args, 3);
       const coins = validateCoins(args[0] ?? 'BTC,ETH,SOL');
@@ -236,6 +268,16 @@ export async function runCli(argv: ReadonlyArray<string>): Promise<number> {
       const table = validateExportTable(args[0]);
       const outputPath = validateParquetPath(args[1]);
       run = (analytics) => analytics.exportTableToParquet(table, outputPath);
+      break;
+    }
+    case 'export-csv': {
+      assertArgCount(command, args, 2);
+      if (args.length < 2) {
+        throw new UsageError(`Usage: export-csv <${EXPORTABLE_TABLES.join('|')}> <output.csv>`);
+      }
+      const table = validateExportTable(args[0]);
+      const outputPath = validateCsvPath(args[1]);
+      run = (analytics) => analytics.exportTableToCsv(table, outputPath);
       break;
     }
     default: {

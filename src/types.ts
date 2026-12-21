@@ -201,3 +201,64 @@ export interface TableCounts {
   readonly ohlcvCandles: number;
   readonly wsMidTicks: number;
 }
+
+export interface WsMidTick {
+  readonly exchange: string;
+  readonly coin: string;
+  readonly midPrice: number;
+  readonly receivedAtMs: number;
+}
+
+export interface RollingCandleMetricRow {
+  readonly openTimeMs: number;
+  readonly close: number;
+  readonly volume: number;
+  readonly rollingSma: number;
+  readonly rollingVwap: number | null;
+  readonly logReturn: number | null;
+}
+
+export interface RollingCandleMetricsReport {
+  readonly exchange: string;
+  readonly symbol: string;
+  readonly interval: string;
+  readonly windowSize: number;
+  readonly rows: ReadonlyArray<RollingCandleMetricRow>;
+}
+
+export interface ArbitragePairRow {
+  readonly buyExchange: string;
+  readonly buyAsk: number;
+  readonly sellExchange: string;
+  readonly sellBid: number;
+  readonly netSpreadBps: number;
+  readonly buyLatencyMs: number;
+  readonly sellLatencyMs: number;
+}
+
+export interface ArbitragePairsReport {
+  readonly batchId: string | null;
+  readonly symbol: string;
+  readonly minSpreadBps: number;
+  readonly pairCount: number;
+  readonly pairs: ReadonlyArray<ArbitragePairRow>;
+}
+
+export interface WsTickStatsRow {
+  readonly coin: string;
+  readonly tickCount: number;
+  readonly firstMidPrice: number;
+  readonly lastMidPrice: number;
+  readonly minMidPrice: number;
+  readonly maxMidPrice: number;
+  readonly avgMidPrice: number;
+  readonly changeBps: number;
+  readonly spanMs: number;
+}
+
+export interface CsvExportResult {
+  readonly table: ExportableTable;
+  readonly outputPath: string;
+  readonly rowCount: number;
+  readonly sizeBytes: number;
+}

@@ -21,34 +21,46 @@ import {
   round,
 } from './exchanges.js';
 import {
+  ValidationError,
   validateCandleLimit,
   validateCoins,
+  validateCsvPath,
   validateDurationMs,
   validateExchanges,
   validateExportTable,
   validateInteger,
   validateInterval,
   validateParquetPath,
+  validateRollingWindow,
   validateSymbol,
   validateTimeoutMs,
   validateTopLimit,
 } from './validation.js';
 import {
   ALL_EXCHANGES,
+  type ArbitragePairRow,
+  type ArbitragePairsReport,
+  type Candle,
   type CandleAnalyticsReport,
   type CrossExchangeSpreadReport,
+  type CsvExportResult,
   type ExchangeFailure,
   type ExchangeId,
   type ExchangePriceQuote,
   type ExportableTable,
   type FundingAnalyticsRow,
   type FundingAnalyticsSummary,
+  type HyperliquidPerp,
   type ParquetExportResult,
   type PriceSnapshotIngestResult,
+  type RollingCandleMetricRow,
+  type RollingCandleMetricsReport,
   type SpreadAnalyticsRow,
   type StreamMidsOptions,
   type StreamMidsResult,
   type TableCounts,
+  type WsMidTick,
+  type WsTickStatsRow,
 } from './types.js';
 
 const quietLogger: DefaultLogger = {
@@ -724,6 +736,359 @@ export class CryptoDuckDBAnalytics {
       perpFundingSnapshots: f[0] ? Math.round(toNumber(f[0].cnt)) : 0,
       ohlcvCandles: c[0] ? Math.round(toNumber(c[0].cnt)) : 0,
       wsMidTicks: w[0] ? Math.round(toNumber(w[0].cnt)) : 0,
+    };
+  }
+
+  /**
+   * Insert pre-fetched or historical top-of-book quotes directly into price_snapshots
+   * without making network requests. Useful for backfills, replay and unit tests.
+   */
+  async insertPriceQuotes(
+    quotes: ReadonlyArray<ExchangePriceQuote>,
+    batchId: string = randomUUID(),
+  ): Promise<{ batchId: string; inserted: number }> {
+    const conn = this.handle.connection;
+    for (const q of quotes) {
+      await conn.run(
+        `INSERT INTO price_snapshots (
+          batch_id, exchange, market, symbol,
+          best_bid, best_ask, mid_price, spread_bps, latency_ms, captured_at_ms
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+        [
+          batchId,
+          q.exchange,
+          q.market,
+          validateSymbol(q.symbol),
+          q.bestBid,
+          q.bestAsk,
+          q.midPrice,
+          q.spreadBps,
+          q.latencyMs,
+          q.capturedAtMs,
+        ],
+      );
+    }
+    return { batchId, inserted: quotes.length };
+  }
+
+  /**
+   * Insert Hyperliquid perpetual funding rows directly into perp_funding_snapshots
+   * without making network requests.
+   */
+  async insertPerpFundingSnapshots(
+    perps: ReadonlyArray<HyperliquidPerp>,
+    batchId: string = randomUUID(),
+    capturedAtMs: number = Date.now(),
+  ): Promise<{ batchId: string; inserted: number }> {
+    const conn = this.handle.connection;
+    for (const p of perps) {
+      await conn.run(
+        `INSERT INTO perp_funding_snapshots (
+          batch_id, coin, mark_price, oracle_price,
+          funding_rate_hourly, funding_apr_percent, open_interest_usd, day_volume_usd, captured_at_ms
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+        [
+          batchId,
+          validateSymbol(p.coin, 'coin'),
+          p.markPrice,
+          p.oraclePrice,
+          p.fundingRateHourly,
+          p.fundingAprPercent,
+          p.openInterestUsd,
+          p.dayVolumeUsd,
+          capturedAtMs,
+        ],
+      );
+    }
+    return { batchId, inserted: perps.length };
+  }
+
+  /**
+   * Upsert OHLCV candles directly into ohlcv_candles (idempotent on exchange, symbol, interval, open_time_ms).
+   */
+  async insertCandles(
+    coin: string,
+    interval: CandleInterval,
+    candles: ReadonlyArray<Candle>,
+    exchange = 'hyperliquid',
+  ): Promise<{ symbol: string; interval: CandleInterval; upserted: number }> {
+    const cleanCoin = validateSymbol(coin, 'coin');
+    const cleanInterval = validateInterval(interval);
+    const conn = this.handle.connection;
+
+    for (const c of candles) {
+      await conn.run(
+        `INSERT INTO ohlcv_candles (
+          exchange, symbol, interval, open_time_ms, close_time_ms,
+          open, high, low, close, volume, trades
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+        ON CONFLICT (exchange, symbol, interval, open_time_ms) DO UPDATE SET
+          close_time_ms = excluded.close_time_ms,
+          open = excluded.open,
+          high = excluded.high,
+          low = excluded.low,
+          close = excluded.close,
+          volume = excluded.volume,
+          trades = excluded.trades`,
+        [
+          exchange,
+          cleanCoin,
+          cleanInterval,
+          c.openTimeMs,
+          c.closeTimeMs,
+          c.open,
+          c.high,
+          c.low,
+          c.close,
+          c.volume,
+          c.trades,
+        ],
+      );
+    }
+
+    return { symbol: cleanCoin, interval: cleanInterval, upserted: candles.length };
+  }
+
+  /**
+   * Insert WebSocket mid-price ticks directly into ws_mid_ticks.
+   */
+  async insertWsMidTicks(ticks: ReadonlyArray<WsMidTick>): Promise<{ inserted: number }> {
+    const conn = this.handle.connection;
+    for (const t of ticks) {
+      await conn.run(
+        `INSERT INTO ws_mid_ticks (exchange, coin, mid_price, received_at_ms)
+         VALUES ($1, $2, $3, $4)`,
+        [t.exchange, validateSymbol(t.coin, 'coin'), t.midPrice, t.receivedAtMs],
+      );
+    }
+    return { inserted: ticks.length };
+  }
+
+  /**
+   * Compute rolling SMA, rolling typical-price VWAP and period-over-period log returns
+   * over stored OHLCV candles using DuckDB SQL window functions.
+   */
+  async queryRollingCandleMetrics(
+    coin: string,
+    interval: CandleInterval = '1h',
+    windowSize = 5,
+    exchange = 'hyperliquid',
+  ): Promise<RollingCandleMetricsReport> {
+    const cleanCoin = validateSymbol(coin, 'coin');
+    const cleanInterval = validateInterval(interval);
+    const safeWindow = validateRollingWindow(windowSize);
+    const preceding = safeWindow - 1;
+    const conn = this.handle.connection;
+
+    const rows = await queryJsonRows(
+      conn,
+      `WITH ordered AS (
+         SELECT
+           open_time_ms,
+           close,
+           volume,
+           ((high + low + close) / 3.0) * volume AS tp_vol,
+           LAG(close) OVER (ORDER BY open_time_ms ASC) AS prev_close
+         FROM ohlcv_candles
+         WHERE exchange = $1 AND symbol = $2 AND interval = $3
+       )
+       SELECT
+         open_time_ms,
+         close,
+         volume,
+         AVG(close) OVER (
+           ORDER BY open_time_ms ASC
+           ROWS BETWEEN ${preceding} PRECEDING AND CURRENT ROW
+         ) AS rolling_sma,
+         SUM(tp_vol) OVER (
+           ORDER BY open_time_ms ASC
+           ROWS BETWEEN ${preceding} PRECEDING AND CURRENT ROW
+         ) / NULLIF(
+           SUM(volume) OVER (
+             ORDER BY open_time_ms ASC
+             ROWS BETWEEN ${preceding} PRECEDING AND CURRENT ROW
+           ),
+           0
+         ) AS rolling_vwap,
+         CASE
+           WHEN prev_close > 0 AND close > 0 THEN LN(close / prev_close)
+           ELSE NULL
+         END AS log_return
+       FROM ordered
+       ORDER BY open_time_ms ASC`,
+      [exchange, cleanCoin, cleanInterval],
+    );
+
+    const mapped: RollingCandleMetricRow[] = rows.map((r) => {
+      const vwap = toNullableNumber(r.rolling_vwap);
+      const logRet = toNullableNumber(r.log_return);
+      return {
+        openTimeMs: Math.round(toNumber(r.open_time_ms)),
+        close: toNumber(r.close),
+        volume: Number(toNumber(r.volume).toFixed(4)),
+        rollingSma: Number(toNumber(r.rolling_sma).toFixed(4)),
+        rollingVwap: vwap !== null ? Number(vwap.toFixed(4)) : null,
+        logReturn: logRet !== null ? Number(logRet.toFixed(6)) : null,
+      };
+    });
+
+    return {
+      exchange,
+      symbol: cleanCoin,
+      interval: cleanInterval,
+      windowSize: safeWindow,
+      rows: mapped,
+    };
+  }
+
+  /**
+   * Self-join the latest cross-exchange price snapshot batch in DuckDB SQL to find
+   * buy-venue (ask) versus sell-venue (bid) pairs at or above minSpreadBps.
+   */
+  async queryArbitragePairs(
+    symbol: string,
+    minSpreadBps = 0,
+  ): Promise<ArbitragePairsReport> {
+    const cleanSymbol = validateSymbol(symbol);
+    if (typeof minSpreadBps !== 'number' || !Number.isFinite(minSpreadBps)) {
+      throw new ValidationError(`Invalid minSpreadBps: ${String(minSpreadBps)} (expected a finite number)`);
+    }
+    const conn = this.handle.connection;
+
+    const latestRows = await queryJsonRows(
+      conn,
+      `SELECT batch_id
+       FROM price_snapshots
+       WHERE symbol = $1
+       GROUP BY batch_id
+       ORDER BY MAX(captured_at_ms) DESC
+       LIMIT 1`,
+      [cleanSymbol],
+    );
+
+    const latest = latestRows[0];
+    if (!latest) {
+      return {
+        batchId: null,
+        symbol: cleanSymbol,
+        minSpreadBps,
+        pairCount: 0,
+        pairs: [],
+      };
+    }
+
+    const batchId = toStringValue(latest.batch_id);
+    const pairRows = await queryJsonRows(
+      conn,
+      `WITH batch AS (
+         SELECT exchange, best_bid, best_ask, latency_ms
+         FROM price_snapshots
+         WHERE batch_id = $1 AND symbol = $2 AND best_ask > 0 AND best_bid > 0
+       )
+       SELECT
+         b.exchange AS buy_exchange,
+         b.best_ask AS buy_ask,
+         s.exchange AS sell_exchange,
+         s.best_bid AS sell_bid,
+         ROUND(((s.best_bid - b.best_ask) / b.best_ask) * 10000, 3) AS net_spread_bps,
+         b.latency_ms AS buy_latency_ms,
+         s.latency_ms AS sell_latency_ms
+       FROM batch b
+       JOIN batch s ON b.exchange <> s.exchange
+       WHERE ((s.best_bid - b.best_ask) / b.best_ask) * 10000 >= $3
+       ORDER BY net_spread_bps DESC, b.exchange ASC, s.exchange ASC`,
+      [batchId, cleanSymbol, minSpreadBps],
+    );
+
+    const pairs: ArbitragePairRow[] = pairRows.map((r) => ({
+      buyExchange: toStringValue(r.buy_exchange),
+      buyAsk: toNumber(r.buy_ask),
+      sellExchange: toStringValue(r.sell_exchange),
+      sellBid: toNumber(r.sell_bid),
+      netSpreadBps: toNumber(r.net_spread_bps),
+      buyLatencyMs: Math.round(toNumber(r.buy_latency_ms)),
+      sellLatencyMs: Math.round(toNumber(r.sell_latency_ms)),
+    }));
+
+    return {
+      batchId,
+      symbol: cleanSymbol,
+      minSpreadBps,
+      pairCount: pairs.length,
+      pairs,
+    };
+  }
+
+  /**
+   * Aggregate stored WebSocket mid-price ticks per coin using DuckDB ARG_MIN/ARG_MAX SQL.
+   */
+  async queryWsTickStats(coins?: ReadonlyArray<string>): Promise<ReadonlyArray<WsTickStatsRow>> {
+    const conn = this.handle.connection;
+    const filterCoins = coins && coins.length > 0 ? validateCoins([...coins]) : null;
+
+    let sql = `SELECT
+         coin,
+         COUNT(*) AS tick_count,
+         ARG_MIN(mid_price, received_at_ms) AS first_mid,
+         ARG_MAX(mid_price, received_at_ms) AS last_mid,
+         MIN(mid_price) AS min_mid,
+         MAX(mid_price) AS max_mid,
+         AVG(mid_price) AS avg_mid,
+         MAX(received_at_ms) - MIN(received_at_ms) AS span_ms
+       FROM ws_mid_ticks`;
+
+    const params: string[] = [];
+    if (filterCoins) {
+      const placeholders = filterCoins.map((_, idx) => `$${idx + 1}`).join(', ');
+      sql += ` WHERE coin IN (${placeholders})`;
+      params.push(...filterCoins);
+    }
+    sql += ' GROUP BY coin ORDER BY coin ASC';
+
+    const rows = await queryJsonRows(conn, sql, params);
+    return rows.map((r) => {
+      const firstMidPrice = toNumber(r.first_mid);
+      const lastMidPrice = toNumber(r.last_mid);
+      const changeBps =
+        firstMidPrice > 0
+          ? Number((((lastMidPrice - firstMidPrice) / firstMidPrice) * 10_000).toFixed(3))
+          : 0;
+      return {
+        coin: toStringValue(r.coin),
+        tickCount: Math.round(toNumber(r.tick_count)),
+        firstMidPrice,
+        lastMidPrice,
+        minMidPrice: toNumber(r.min_mid),
+        maxMidPrice: toNumber(r.max_mid),
+        avgMidPrice: Number(toNumber(r.avg_mid).toFixed(6)),
+        changeBps,
+        spanMs: Math.round(toNumber(r.span_ms)),
+      };
+    });
+  }
+
+  /**
+   * Export any of the 4 DuckDB tables to CSV with a header row using native COPY TO.
+   */
+  async exportTableToCsv(
+    table: ExportableTable,
+    outputPath: string,
+  ): Promise<CsvExportResult> {
+    table = validateExportTable(table);
+    outputPath = validateCsvPath(outputPath);
+    const conn = this.handle.connection;
+    const escapedPath = escapeSqlLiteral(outputPath);
+
+    await conn.run(`COPY ${table} TO '${escapedPath}' (FORMAT CSV, HEADER true)`);
+    const countRows = await queryJsonRows(conn, `SELECT COUNT(*) AS cnt FROM ${table}`);
+    const rowCount = countRows[0] ? Math.round(toNumber(countRows[0].cnt)) : 0;
+    const fileInfo = await stat(outputPath);
+
+    return {
+      table,
+      outputPath,
+      rowCount,
+      sizeBytes: fileInfo.size,
     };
   }
 }

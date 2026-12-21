@@ -172,3 +172,23 @@ export function validateParquetPath(raw: unknown): string {
   }
   return value;
 }
+
+/** Rolling window size in candles: 2 to 100. */
+export function validateRollingWindow(raw: unknown): number {
+  return validateInteger(raw, 'windowSize', 2, 100);
+}
+
+/** CSV output path: non-empty, no null bytes, quotes or newlines, ending in .csv. */
+export function validateCsvPath(raw: unknown): string {
+  if (typeof raw !== 'string' || raw.trim().length === 0) {
+    throw new ValidationError('CSV path must be a non-empty file path ending in .csv');
+  }
+  const value = raw.trim();
+  if (/[\0\r\n'"]/.test(value)) {
+    throw new ValidationError('CSV path must not contain quotes, newlines or null bytes');
+  }
+  if (!value.toLowerCase().endsWith('.csv')) {
+    throw new ValidationError(`CSV path must end in .csv: ${value}`);
+  }
+  return value;
+}
