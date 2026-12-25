@@ -57,7 +57,13 @@
     "vwap",
     "funding-rate",
     "websocket",
-    "siebly"
+    "siebly",
+    "hyperliquid-typescript-sdk",
+    "hyperliquid-javascript-sdk",
+    "binance-typescript-sdk",
+    "bybit-api",
+    "okx-api",
+    "crypto-exchange-api-typescript"
   ],
   "engines": {
     "node": ">=20.0.0"
@@ -68,7 +74,8 @@
     "README.md",
     "LICENSE",
     "SECURITY.md",
-    "CHANGELOG.md"
+    "CHANGELOG.md",
+    "llms.txt"
   ],
   "repository": {
     "type": "git",
